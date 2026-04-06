@@ -1,0 +1,66 @@
+[
+  {
+    "destinationId": "lisbon",
+    "events": [
+      { "title": "Lisbon Sardine Festival", "type": "Festival", "date": "Jun 10" },
+      { "title": "Fado in Alfama Nights", "type": "Music", "date": "Weekly" },
+      { "title": "Time Out Food Market Sessions", "type": "Food", "date": "Daily" }
+    ]
+  },
+  {
+    "destinationId": "kyoto",
+    "events": [
+      { "title": "Arashiyama Hanatouro", "type": "Cultural", "date": "Mar 20" },
+      { "title": "Nishiki Street Food Walk", "type": "Food", "date": "Daily" },
+      { "title": "Gion Night Lantern Procession", "type": "Festival", "date": "Apr 03" }
+    ]
+  },
+  {
+    "destinationId": "mexico-city",
+    "events": [
+      { "title": "Roma Street Jazz", "type": "Music", "date": "Fri Nights" },
+      { "title": "Coyoacán Mole Fair", "type": "Food", "date": "Apr 16" },
+      { "title": "Historic Center Art Route", "type": "Cultural", "date": "Daily" }
+    ]
+  },
+  {
+    "destinationId": "reykjavik",
+    "events": [
+      { "title": "Reykjavik Culture Night", "type": "Cultural", "date": "Aug 18" },
+      { "title": "Northern Sounds Live", "type": "Music", "date": "Sat" },
+      { "title": "Icelandic Food Week", "type": "Food", "date": "Sep 04" }
+    ]
+  },
+  {
+    "destinationId": "chiang-mai",
+    "events": [
+      { "title": "Yi Peng Lantern Festival", "type": "Festival", "date": "Nov 22" },
+      { "title": "Old City Lanna Dance", "type": "Cultural", "date": "Thu" },
+      { "title": "Nimman Night Bites", "type": "Food", "date": "Nightly" }
+    ]
+  },
+  {
+    "destinationId": "barcelona",
+    "events": [
+      { "title": "Primavera Warmup", "type": "Music", "date": "Jun 01" },
+      { "title": "La Boqueria Chef Demos", "type": "Food", "date": "Weekend" },
+      { "title": "Gràcia Street Culture", "type": "Cultural", "date": "Aug 15" }
+    ]
+  },
+  {
+    "destinationId": "cape-town",
+    "events": [
+      { "title": "First Thursdays Cape Town", "type": "Cultural", "date": "Monthly" },
+      { "title": "Kirstenbosch Summer Concert", "type": "Music", "date": "Jan 11" },
+      { "title": "Waterfront Food & Craft Fair", "type": "Food", "date": "Sat-Sun" }
+    ]
+  },
+  {
+    "destinationId": "vancouver",
+    "events": [
+      { "title": "Celebration of Light", "type": "Festival", "date": "Jul 25" },
+      { "title": "Granville Island Tasting Trail", "type": "Food", "date": "Daily" },
+      { "title": "Gastown Indie Nights", "type": "Music", "date": "Fri" }
+    ]
+  }
+]

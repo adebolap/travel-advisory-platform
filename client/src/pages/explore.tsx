@@ -1,262 +1,428 @@
-import { useState } from "react";
-import { DateRange } from "react-day-picker";
+import { useEffect, useMemo, useState } from "react";
+import { Search, Bookmark, BookmarkCheck, CalendarRange, MapPinned, Grid3X3, Sparkles } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
-import { DatePicker } from "@/components/date-picker";
-import TravelSuggestions from "@/components/travel-suggestions";
-import BudgetEstimator from "@/components/budget-estimator";
-import PackingListGenerator from "@/components/packing-list-generator";
-import ItineraryBuilder from "@/components/itinerary-builder";
-import CitySearch from "@/components/city-search";
-import WeatherDisplay from "@/components/weather-display";
-import EventList from "@/components/event-list";
-import TravelPricing from "@/components/travel-pricing";
-import AirportSelector from "@/components/airport-selector";
-import DestinationComparison from "@/components/destination-comparison";
-import { Airport } from "@/lib/airport-data";
-import { useToast } from "@/hooks/use-toast";
-import { useMutation } from "@tanstack/react-query";
-import { queryClient } from "@/lib/queryClient";
+import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Label } from "@/components/ui/label";
-import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Badge } from "@/components/ui/badge";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+  DialogTrigger,
+} from "@/components/ui/dialog";
+
+type BudgetLevel = "Backpacker" | "Mid" | "Premium";
+type SafetyLevel = "Low" | "Medium" | "High";
+type EventType = "Festival" | "Food" | "Cultural" | "Music";
+
+type Destination = {
+  id: string;
+  name: string;
+  city: string;
+  country: string;
+  image: string;
+  bestMonths: string[];
+  eventsThisMonth: number;
+  budget: BudgetLevel;
+  safeSoloScore: SafetyLevel;
+  avgDailyBudget: number;
+  seasonInsight: string;
+  lat: number;
+  lng: number;
+  tags: string[];
+};
+
+type CityEvents = {
+  destinationId: string;
+  events: {
+    title: string;
+    type: EventType;
+    date: string;
+  }[];
+};
+
+const ALL_FILTER = "all";
+const MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+];
+const EVENT_TYPE_ICON: Record<EventType, string> = {
+  Festival: "🎉",
+  Food: "🍜",
+  Cultural: "🏛️",
+  Music: "🎵",
+};
+
+const budgetMeta: Record<BudgetLevel, { icon: string; tone: string }> = {
+  Backpacker: { icon: "🎒", tone: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-300" },
+  Mid: { icon: "🧳", tone: "bg-blue-500/15 text-blue-700 dark:text-blue-300" },
+  Premium: { icon: "💎", tone: "bg-purple-500/15 text-purple-700 dark:text-purple-300" },
+};
 
 export default function Explore() {
-  const { toast } = useToast();
-  const [city, setCity] = useState("");
-  const [originCity, setOriginCity] = useState("");
-  const [dateRange, setDateRange] = useState<DateRange | undefined>();
-  const [searchSubmitted, setSearchSubmitted] = useState(false);
-  const [currentWeather, setCurrentWeather] = useState<string>("Mild");
-  const [showOriginInput, setShowOriginInput] = useState(false);
+  const [destinations, setDestinations] = useState<Destination[]>([]);
+  const [eventsByCity, setEventsByCity] = useState<Record<string, CityEvents["events"]>>({});
+  const [loading, setLoading] = useState(true);
 
-  const interests = ["culture", "food", "nightlife", "shopping", "transport"];
+  const [selectedMonth, setSelectedMonth] = useState<string>(ALL_FILTER);
+  const [selectedBudget, setSelectedBudget] = useState<string>(ALL_FILTER);
+  const [selectedEventType, setSelectedEventType] = useState<string>(ALL_FILTER);
+  const [selectedSafety, setSelectedSafety] = useState<string>(ALL_FILTER);
+  const [searchQuery, setSearchQuery] = useState("");
+  const [sortBy, setSortBy] = useState<"relevance" | "events" | "budget">("relevance");
 
-  const handleCitySelect = (selectedCity: string) => {
-    setCity(selectedCity);
-    setShowOriginInput(true);
-  };
+  const [savedDestinationIds, setSavedDestinationIds] = useState<string[]>([]);
+  const [viewMode, setViewMode] = useState<"grid" | "map">("grid");
 
-  const handleOriginCityChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    setOriginCity(e.target.value);
-  };
-  
-  const handleAirportSelect = (airport: Airport) => {
-    setOriginCity(airport.city);
-  };
+  useEffect(() => {
+    const bootstrapExploreData = async () => {
+      try {
+        setLoading(true);
+        const [destinationResponse, eventsResponse] = await Promise.all([
+          fetch("/data/destinations.json"),
+          fetch("/data/events.json"),
+        ]);
 
-  const handleOriginSubmit = () => {
-    if (originCity.trim()) {
-      setSearchSubmitted(true);
-      toast({
-        title: "Origin selected",
-        description: `Planning your trip from ${originCity} to ${city}`,
-      });
-    } else {
-      toast({
-        title: "Origin required",
-        description: "Please enter your departure city",
-        variant: "destructive",
-      });
+        const destinationPayload: Destination[] = await destinationResponse.json();
+        const eventsPayload: CityEvents[] = await eventsResponse.json();
+
+        setDestinations(destinationPayload);
+        setEventsByCity(
+          eventsPayload.reduce<Record<string, CityEvents["events"]>>((acc, record) => {
+            acc[record.destinationId] = record.events;
+            return acc;
+          }, {}),
+        );
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    bootstrapExploreData();
+  }, []);
+
+  useEffect(() => {
+    const storedValue = localStorage.getItem("savedExploreDestinations");
+    if (storedValue) {
+      setSavedDestinationIds(JSON.parse(storedValue));
     }
+  }, []);
+
+  useEffect(() => {
+    localStorage.setItem("savedExploreDestinations", JSON.stringify(savedDestinationIds));
+  }, [savedDestinationIds]);
+
+  const suggestions = useMemo(() => {
+    if (!searchQuery.trim()) {
+      return destinations.slice(0, 6);
+    }
+
+    return destinations.filter((destination) =>
+      `${destination.city} ${destination.country}`.toLowerCase().includes(searchQuery.toLowerCase()),
+    );
+  }, [searchQuery, destinations]);
+
+  const filteredDestinations = useMemo(() => {
+    let filtered = destinations.filter((destination) => {
+      const topEvents = eventsByCity[destination.id] ?? [];
+      const monthMatch = selectedMonth === ALL_FILTER || destination.bestMonths.includes(selectedMonth);
+      const budgetMatch = selectedBudget === ALL_FILTER || destination.budget === selectedBudget;
+      const safetyMatch = selectedSafety === ALL_FILTER || destination.safeSoloScore === selectedSafety;
+      const eventTypeMatch =
+        selectedEventType === ALL_FILTER || topEvents.some((event) => event.type === selectedEventType);
+      const searchMatch =
+        !searchQuery.trim() ||
+        `${destination.name} ${destination.country} ${destination.tags.join(" ")}`
+          .toLowerCase()
+          .includes(searchQuery.toLowerCase());
+
+      return monthMatch && budgetMatch && eventTypeMatch && safetyMatch && searchMatch;
+    });
+
+    if (sortBy === "events") {
+      filtered = [...filtered].sort((a, b) => b.eventsThisMonth - a.eventsThisMonth);
+    }
+
+    if (sortBy === "budget") {
+      filtered = [...filtered].sort((a, b) => a.avgDailyBudget - b.avgDailyBudget);
+    }
+
+    return filtered;
+  }, [destinations, eventsByCity, selectedMonth, selectedBudget, selectedEventType, selectedSafety, searchQuery, sortBy]);
+
+  const savedDestinations = useMemo(
+    () => destinations.filter((destination) => savedDestinationIds.includes(destination.id)),
+    [destinations, savedDestinationIds],
+  );
+
+  const toggleSaved = (destinationId: string) => {
+    setSavedDestinationIds((prev) =>
+      prev.includes(destinationId)
+        ? prev.filter((id) => id !== destinationId)
+        : [...prev, destinationId],
+    );
   };
 
-  const handleWeatherUpdate = (weather: string) => {
-    setCurrentWeather(weather);
-  };
-
-  const saveTripMutation = useMutation({
-    mutationFn: async () => {
-      if (!city || !dateRange?.from || !dateRange?.to) {
-        throw new Error("Please select a city and travel dates");
-      }
-
-      const response = await fetch("/api/trips", {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          city,
-          title: `Trip to ${city}`,
-          description: `Planned trip to ${city}`,
-          startDate: dateRange.from,
-          endDate: dateRange.to,
-          events: [],
-          activities: interests,
-        }),
-      });
-
-      if (!response.ok) {
-        throw new Error("Failed to save trip");
-      }
-
-      return response.json();
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["/api/trips"] });
-      toast({
-        title: "Trip saved!",
-        description: "Your trip has been saved to your profile.",
-      });
-    },
-    onError: (error: Error) => {
-      toast({
-        title: "Error",
-        description: error.message,
-        variant: "destructive",
-      });
-    },
-  });
+  const minLat = -40;
+  const maxLat = 70;
+  const minLng = -130;
+  const maxLng = 150;
 
   return (
-    <div className="container mx-auto px-4 py-4 sm:py-8">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 mb-4 sm:mb-8">
-        <h1 className="text-2xl sm:text-4xl font-bold gradient-text">
-          Explore Destinations
-        </h1>
-        {city && dateRange?.from && dateRange?.to && (
-          <Button
-            onClick={() => saveTripMutation.mutate()}
-            disabled={saveTripMutation.isPending}
-            className="w-full sm:w-auto"
-          >
-            {saveTripMutation.isPending ? "Saving..." : "Save Trip"}
-          </Button>
-        )}
-      </div>
+    <div className="container mx-auto px-4 py-6 space-y-6 md:space-y-8">
+      <section className="rounded-2xl border bg-gradient-to-r from-primary/10 via-background to-sky-500/10 p-5 md:p-8">
+        <div className="flex flex-col gap-3">
+          <p className="text-sm font-medium text-primary">Solo Travel Discovery Hub</p>
+          <h1 className="text-3xl md:text-4xl font-bold tracking-tight">Find your next unforgettable solo trip</h1>
+          <p className="text-muted-foreground max-w-3xl">
+            Explore destinations by season, budget, event energy, and solo-safety confidence.
+            Save favorites and compare the vibe before you book.
+          </p>
+        </div>
+      </section>
 
-      <div className="flex flex-col md:flex-row gap-4 sm:gap-6 mb-6 sm:mb-8">
-        <Card className="flex-1 rounded-xl shadow-md hover:shadow-lg transition-shadow">
-          <CardContent className="p-4 sm:p-6 flex flex-col">
-            <h3 className="font-semibold text-md mb-3 flex items-center">
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-5 h-5 mr-2">
-                <path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0Z"/>
-                <circle cx="12" cy="10" r="3"/>
-              </svg>
-              Where to?
-            </h3>
-            <CitySearch onCitySelect={handleCitySelect} />
-          </CardContent>
-        </Card>
-        
-        <Card className="flex-1 rounded-xl shadow-md hover:shadow-lg transition-shadow">
-          <CardContent className="p-4 sm:p-6 flex flex-col">
-            <h3 className="font-semibold text-md mb-3 flex items-center">
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-5 h-5 mr-2">
-                <rect width="18" height="18" x="3" y="4" rx="2" ry="2" />
-                <line x1="16" x2="16" y1="2" y2="6" />
-                <line x1="8" x2="8" y1="2" y2="6" />
-                <line x1="3" x2="21" y1="10" y2="10" />
-                <path d="M8 14h.01" />
-                <path d="M12 14h.01" />
-                <path d="M16 14h.01" />
-                <path d="M8 18h.01" />
-                <path d="M12 18h.01" />
-                <path d="M16 18h.01" />
-              </svg>
-              When?
-            </h3>
-            <DatePicker
-              dateRange={dateRange}
-              onDateRangeChange={setDateRange}
+      <section className="sticky top-2 z-20 rounded-2xl border bg-background/95 backdrop-blur p-4 shadow-sm space-y-4">
+        <div className="flex flex-col lg:flex-row gap-3">
+          <div className="relative flex-1">
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              placeholder="Search cities, countries, or vibes"
+              value={searchQuery}
+              onChange={(event) => setSearchQuery(event.target.value)}
+              className="pl-9"
             />
-          </CardContent>
-        </Card>
-      </div>
-      
-      {showOriginInput && city && !searchSubmitted && (
-        <Card className="mb-6 sm:mb-8 rounded-xl shadow-md hover:shadow-lg transition-shadow">
-          <CardContent className="p-4 sm:p-6">
-            <h3 className="font-semibold text-md mb-3 flex items-center">
-              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="w-5 h-5 mr-2">
-                <path d="M2 18L10 2l8 16" />
-                <path d="M4 14h16" />
-                <path d="M10 12a2 2 0 1 0 4 0a2 2 0 1 0 -4 0" />
-              </svg>
-              Where are you flying from?
-            </h3>
-            <div className="flex flex-col space-y-4 sm:flex-row sm:space-y-0 sm:space-x-4">
-              <div className="flex-1">
-                <AirportSelector 
-                  onSelect={handleAirportSelect}
-                  initialCity={originCity}
-                  label="Select your departure airport"
-                  className="w-full"
-                />
+            {searchQuery.trim() && suggestions.length > 0 && (
+              <div className="absolute z-30 mt-1 w-full rounded-xl border bg-background shadow-lg p-2">
+                {suggestions.slice(0, 5).map((destination) => (
+                  <button
+                    key={destination.id}
+                    className="w-full text-left px-3 py-2 rounded-lg hover:bg-muted"
+                    onClick={() => setSearchQuery(destination.city)}
+                  >
+                    <p className="font-medium">{destination.city}</p>
+                    <p className="text-xs text-muted-foreground">
+                      Best time: {destination.bestMonths.slice(0, 2).join(" & ")}
+                    </p>
+                  </button>
+                ))}
               </div>
-              <Button 
-                onClick={handleOriginSubmit}
-                className="flex-shrink-0"
-              >
-                Continue
-              </Button>
+            )}
+          </div>
+
+          <div className="flex gap-2">
+            <Button
+              variant={viewMode === "grid" ? "default" : "outline"}
+              onClick={() => setViewMode("grid")}
+              size="sm"
+            >
+              <Grid3X3 className="w-4 h-4 mr-2" /> Grid
+            </Button>
+            <Button
+              variant={viewMode === "map" ? "default" : "outline"}
+              onClick={() => setViewMode("map")}
+              size="sm"
+            >
+              <MapPinned className="w-4 h-4 mr-2" /> Map
+            </Button>
+
+            <Dialog>
+              <DialogTrigger asChild>
+                <Button variant="secondary" size="sm">
+                  <BookmarkCheck className="w-4 h-4 mr-2" /> Saved ({savedDestinationIds.length})
+                </Button>
+              </DialogTrigger>
+              <DialogContent>
+                <DialogHeader>
+                  <DialogTitle>Saved Destinations</DialogTitle>
+                  <DialogDescription>Your shortlisted solo-trip ideas.</DialogDescription>
+                </DialogHeader>
+                <div className="space-y-3 max-h-[60vh] overflow-auto pr-1">
+                  {savedDestinations.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">No destinations saved yet.</p>
+                  ) : (
+                    savedDestinations.map((destination) => (
+                      <div key={destination.id} className="rounded-lg border p-3">
+                        <p className="font-medium">{destination.name}</p>
+                        <p className="text-xs text-muted-foreground">
+                          Best months: {destination.bestMonths.join(", ")}
+                        </p>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </DialogContent>
+            </Dialog>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 md:grid-cols-5 gap-2">
+          <Select value={selectedMonth} onValueChange={setSelectedMonth}>
+            <SelectTrigger><SelectValue placeholder="Travel month" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL_FILTER}>Any month</SelectItem>
+              {MONTHS.map((month) => <SelectItem key={month} value={month}>{month}</SelectItem>)}
+            </SelectContent>
+          </Select>
+
+          <Select value={selectedBudget} onValueChange={setSelectedBudget}>
+            <SelectTrigger><SelectValue placeholder="Budget" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL_FILTER}>Any budget</SelectItem>
+              <SelectItem value="Backpacker">Backpacker</SelectItem>
+              <SelectItem value="Mid">Mid</SelectItem>
+              <SelectItem value="Premium">Premium</SelectItem>
+            </SelectContent>
+          </Select>
+
+          <Select value={selectedEventType} onValueChange={setSelectedEventType}>
+            <SelectTrigger><SelectValue placeholder="Event type" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL_FILTER}>Any event</SelectItem>
+              <SelectItem value="Festival">Festival</SelectItem>
+              <SelectItem value="Food">Food</SelectItem>
+              <SelectItem value="Cultural">Cultural</SelectItem>
+              <SelectItem value="Music">Music</SelectItem>
+            </SelectContent>
+          </Select>
+
+          <Select value={selectedSafety} onValueChange={setSelectedSafety}>
+            <SelectTrigger><SelectValue placeholder="Safety level" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value={ALL_FILTER}>All scores</SelectItem>
+              <SelectItem value="Low">Low</SelectItem>
+              <SelectItem value="Medium">Medium</SelectItem>
+              <SelectItem value="High">High</SelectItem>
+            </SelectContent>
+          </Select>
+
+          <Select value={sortBy} onValueChange={(value: "relevance" | "events" | "budget") => setSortBy(value)}>
+            <SelectTrigger><SelectValue placeholder="Sort" /></SelectTrigger>
+            <SelectContent>
+              <SelectItem value="relevance">Sort: Relevance</SelectItem>
+              <SelectItem value="events">Sort: Most events</SelectItem>
+              <SelectItem value="budget">Sort: Lowest budget/day</SelectItem>
+            </SelectContent>
+          </Select>
+        </div>
+      </section>
+
+      {viewMode === "map" ? (
+        <section className="rounded-2xl border p-4 md:p-6 bg-card">
+          <div className="flex items-center gap-2 mb-3">
+            <MapPinned className="w-4 h-4 text-primary" />
+            <p className="font-semibold">Map View Preview</p>
+          </div>
+          <p className="text-sm text-muted-foreground mb-4">Hover a marker to preview city highlights.</p>
+          <div className="relative overflow-hidden rounded-xl border h-[440px] bg-gradient-to-b from-sky-200/50 to-blue-50 dark:from-slate-900 dark:to-slate-950">
+            {filteredDestinations.map((destination) => {
+              const x = ((destination.lng - minLng) / (maxLng - minLng)) * 100;
+              const y = 100 - ((destination.lat - minLat) / (maxLat - minLat)) * 100;
+
+              return (
+                <div
+                  key={destination.id}
+                  className="absolute group"
+                  style={{ left: `${x}%`, top: `${y}%`, transform: "translate(-50%, -50%)" }}
+                >
+                  <div className="h-3 w-3 rounded-full bg-primary ring-4 ring-primary/20 animate-pulse" />
+                  <div className="hidden group-hover:block absolute left-4 -top-3 w-52 rounded-lg border bg-background shadow-lg p-2 text-xs">
+                    <p className="font-semibold">{destination.city}</p>
+                    <p className="text-muted-foreground">{destination.eventsThisMonth} events this month</p>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      ) : (
+        <section>
+          {loading ? (
+            <div className="text-sm text-muted-foreground">Loading destination intelligence...</div>
+          ) : filteredDestinations.length === 0 ? (
+            <div className="rounded-xl border p-6 text-center text-muted-foreground">No destinations match your current filters.</div>
+          ) : (
+            <div className="grid gap-4 md:gap-6 grid-cols-1 sm:grid-cols-2 xl:grid-cols-3">
+              {filteredDestinations.map((destination, index) => {
+                const eventPreview = (eventsByCity[destination.id] ?? []).slice(0, 3);
+                const isSaved = savedDestinationIds.includes(destination.id);
+                const budget = budgetMeta[destination.budget];
+
+                return (
+                  <Card
+                    key={destination.id}
+                    className="group overflow-hidden rounded-2xl border shadow-sm hover:shadow-xl transition-all duration-300"
+                    style={{ animation: "fadeInUp 400ms ease both", animationDelay: `${index * 80}ms` }}
+                  >
+                    <div className="relative">
+                      <img
+                        src={destination.image}
+                        alt={destination.name}
+                        loading="lazy"
+                        className="h-52 w-full object-cover"
+                      />
+                      <button
+                        aria-label={`Save ${destination.name}`}
+                        onClick={() => toggleSaved(destination.id)}
+                        className="absolute top-3 right-3 rounded-full bg-background/90 p-2 border"
+                      >
+                        {isSaved ? <BookmarkCheck className="w-4 h-4 text-primary" /> : <Bookmark className="w-4 h-4" />}
+                      </button>
+
+                      <div className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/80 to-transparent p-3 text-white">
+                        <p className="font-semibold text-lg">{destination.name}</p>
+                        <p className="text-xs text-white/85">Best months: {destination.bestMonths.slice(0, 2).join(" • ")}</p>
+                      </div>
+
+                      <div className="absolute inset-0 hidden group-hover:flex items-center justify-center bg-black/55 p-4 text-center text-white transition-opacity">
+                        <div>
+                          <p className="font-semibold">{destination.seasonInsight}</p>
+                          <p className="text-sm mt-1">{destination.eventsThisMonth} events • €{destination.avgDailyBudget}/day avg</p>
+                        </div>
+                      </div>
+                    </div>
+
+                    <CardContent className="p-4 space-y-3">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant="secondary" className="gap-1">
+                          <CalendarRange className="w-3 h-3" /> {destination.eventsThisMonth} events
+                        </Badge>
+                        <Badge className={budget.tone}>{budget.icon} {destination.budget}</Badge>
+                        <Badge variant="outline">Solo score: {destination.safeSoloScore}</Badge>
+                      </div>
+
+                      <div className="space-y-2">
+                        <p className="text-sm font-medium flex items-center gap-1"><Sparkles className="w-4 h-4 text-primary" /> Top events</p>
+                        {eventPreview.map((event) => (
+                          <div key={`${destination.id}-${event.title}`} className="flex justify-between text-sm rounded-md border p-2">
+                            <span>{EVENT_TYPE_ICON[event.type]} {event.title}</span>
+                            <span className="text-muted-foreground">{event.date}</span>
+                          </div>
+                        ))}
+                        <Button variant="link" className="h-auto p-0 text-xs">More events →</Button>
+                      </div>
+                    </CardContent>
+                  </Card>
+                );
+              })}
             </div>
-            <p className="text-sm text-muted-foreground mt-2">
-              This will be used to calculate flight prices and travel times.
-            </p>
-          </CardContent>
-        </Card>
+          )}
+        </section>
       )}
 
-      {searchSubmitted && city && (
-        <Tabs defaultValue="single" className="mb-6">
-          <TabsList className="mb-4">
-            <TabsTrigger value="single">Single Destination</TabsTrigger>
-            <TabsTrigger value="compare">Compare Destinations</TabsTrigger>
-          </TabsList>
-          
-          <TabsContent value="single">
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4 sm:gap-8">
-              <div className="lg:col-span-2 space-y-4 sm:space-y-8">
-                <WeatherDisplay
-                  city={city}
-                  onWeatherUpdate={handleWeatherUpdate}
-                  className="w-full"
-                />
-                <TravelSuggestions
-                  city={city}
-                  interests={interests}
-                />
-                <EventList
-                  city={city}
-                  dateRange={dateRange}
-                />
-                <ItineraryBuilder
-                  city={city}
-                  dateRange={dateRange}
-                />
-              </div>
-              <div className="space-y-4 sm:space-y-8">
-                <TravelPricing
-                  city={city}
-                  originCity={originCity}
-                  dateRange={dateRange}
-                  className="mb-4 sm:mb-8"
-                />
-                <BudgetEstimator
-                  city={city}
-                  dateRange={dateRange}
-                  originCity={originCity}
-                />
-                <PackingListGenerator
-                  city={city}
-                  dateRange={dateRange}
-                  currentWeather={currentWeather}
-                  activities={interests}
-                />
-              </div>
-            </div>
-          </TabsContent>
-          
-          <TabsContent value="compare">
-            <DestinationComparison 
-              originCity={originCity}
-              dateRange={dateRange}
-              initialDestinations={[city]}
-            />
-          </TabsContent>
-        </Tabs>
-      )}
+      <style>{`@keyframes fadeInUp { from { opacity: 0; transform: translateY(10px) scale(.98);} to { opacity: 1; transform: translateY(0) scale(1);} }`}</style>
     </div>
   );
 }
