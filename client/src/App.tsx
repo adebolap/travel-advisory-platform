@@ -19,6 +19,7 @@ const AuthPage = lazy(() => import("@/pages/auth-page"));
 const TravelQuizPage = lazy(() => import("@/pages/travel-quiz"));
 const PricingPage = lazy(() => import("@/pages/pricing"));
 const ChatPage = lazy(() => import("@/pages/chat"));
+const SoloHubPage = lazy(() => import("@/pages/solo-hub"));
 
 // Component wrappers to fix lazy loading issue
 const Home = () => <HomePage />;
@@ -30,6 +31,7 @@ const Auth = () => <AuthPage />;
 const TravelQuiz = () => <TravelQuizPage />;
 const Pricing = () => <PricingPage />;
 const Chat = () => <ChatPage />;
+const SoloHub = () => <SoloHubPage />;
 
 // Loading component
 function LoadingSpinner() {
@@ -53,6 +55,7 @@ export default function App() {
                 <Route path="/pricing" component={Pricing} />
                 <Route path="/profile" component={Profile} />
                 <Route path="/chat" component={Chat} />
+                <Route path="/solo" component={SoloHub} />
                 <Route path="/" component={Home} />
                 <Route path="/explore" component={Explore} />
                 <Route path="/events" component={Events} />

@@ -1,9 +1,9 @@
 import { Link, useLocation } from "wouter";
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
-import { 
-  Plane, Calendar, Globe, Home, CreditCard, 
-  User, MessageSquare, Menu, X 
+import {
+  Plane, Calendar, Globe, Home, CreditCard,
+  User, MessageSquare, Menu, X, Sparkles
 } from "lucide-react";
 import { useAuth } from "@/hooks/use-auth";
 
@@ -50,6 +50,12 @@ export function Navigation() {
               <Button variant={location === "/chat" ? "default" : "ghost"} size="sm">
                 <MessageSquare className="h-4 w-4 mr-2" />
                 <span>Chat</span>
+              </Button>
+            </Link>
+            <Link href="/solo">
+              <Button variant={location === "/solo" ? "default" : "ghost"} size="sm">
+                <Sparkles className="h-4 w-4 mr-2" />
+                <span>Solo Hub</span>
               </Button>
             </Link>
           </div>
@@ -133,13 +139,23 @@ export function Navigation() {
                 </Button>
               </Link>
               <Link href="/chat">
-                <Button 
-                  variant={location === "/chat" ? "default" : "ghost"} 
+                <Button
+                  variant={location === "/chat" ? "default" : "ghost"}
                   className="justify-start w-full"
                   onClick={() => setIsMenuOpen(false)}
                 >
                   <MessageSquare className="h-4 w-4 mr-2" />
                   Chat
+                </Button>
+              </Link>
+              <Link href="/solo">
+                <Button
+                  variant={location === "/solo" ? "default" : "ghost"}
+                  className="justify-start w-full"
+                  onClick={() => setIsMenuOpen(false)}
+                >
+                  <Sparkles className="h-4 w-4 mr-2" />
+                  Solo Hub
                 </Button>
               </Link>
               <Link href="/profile">
