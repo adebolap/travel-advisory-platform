@@ -1,10 +1,22 @@
 import { users, searchPreferences, type User, type InsertUser, type SearchPreference, type InsertSearchPreference } from "@shared/schema";
 import session from "express-session";
 import createMemoryStore from "memorystore";
+import connectPgSimple from "connect-pg-simple";
 import { travelQuizResponses, type TravelQuizResponse, type InsertTravelQuizResponse } from "@shared/schema";
 import { trips, type Trip, type InsertTrip } from "@shared/schema";
 
 const MemoryStore = createMemoryStore(session);
+const PgSession = connectPgSimple(session);
+
+function makeSessionStore(): session.Store {
+  if (process.env.DATABASE_URL) {
+    return new PgSession({
+      conString: process.env.DATABASE_URL,
+      createTableIfMissing: true,
+    });
+  }
+  return new MemoryStore({ checkPeriod: 86400000 });
+}
 
 export interface IStorage {
   getUser(id: number): Promise<User | undefined>;
@@ -45,9 +57,7 @@ export class MemStorage implements IStorage {
     this.currentQuizId = 1;
     this.trips = new Map();
     this.currentTripId = 1;
-    this.sessionStore = new MemoryStore({
-      checkPeriod: 86400000 // 24 hours
-    });
+    this.sessionStore = makeSessionStore();
   }
 
   async getUser(id: number): Promise<User | undefined> {
