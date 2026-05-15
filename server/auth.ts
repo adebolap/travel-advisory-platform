@@ -7,6 +7,16 @@ import { promisify } from "util";
 import { storage } from "./storage";
 import { User as SelectUser } from "@shared/schema";
 
+// Fields that must never come from user-controlled input
+const PRIVILEGED_USER_FIELDS = [
+  "isPremium",
+  "isSubscribed",
+  "subscriptionEndDate",
+  "stripeCustomerId",
+  "stripeSubscriptionId",
+  "id",
+] as const;
+
 declare global {
   namespace Express {
     interface User extends SelectUser {}
@@ -29,13 +39,22 @@ async function comparePasswords(supplied: string, stored: string) {
 }
 
 export function setupAuth(app: Express) {
+  if (!process.env.SESSION_SECRET) {
+    if (process.env.NODE_ENV === "production") {
+      throw new Error("SESSION_SECRET environment variable must be set in production");
+    }
+    console.warn("WARNING: SESSION_SECRET is not set. Using insecure default — do not use in production.");
+  }
+
   const sessionSettings: session.SessionOptions = {
-    secret: process.env.SESSION_SECRET || 'your-secret-key',
+    secret: process.env.SESSION_SECRET || "dev-only-insecure-secret-change-me",
     resave: false,
     saveUninitialized: false,
     store: storage.sessionStore,
     cookie: {
       secure: process.env.NODE_ENV === "production",
+      httpOnly: true, // Prevent XSS-based session cookie theft
+      sameSite: "lax", // CSRF protection
       maxAge: 24 * 60 * 60 * 1000, // 24 hours
     },
   };
@@ -78,14 +97,26 @@ export function setupAuth(app: Express) {
   // Authentication routes
   app.post("/api/register", async (req, res, next) => {
     try {
-      const existingUser = await storage.getUserByUsername(req.body.username);
+      const { username, password, travelStyle, preferredActivities } = req.body;
+
+      if (!username || typeof username !== "string" || username.trim().length < 3) {
+        return res.status(400).json({ message: "Username must be at least 3 characters" });
+      }
+      if (!password || typeof password !== "string" || password.length < 8) {
+        return res.status(400).json({ message: "Password must be at least 8 characters" });
+      }
+
+      const existingUser = await storage.getUserByUsername(username.trim());
       if (existingUser) {
         return res.status(400).json({ message: "Username already exists" });
       }
 
+      // Only allow safe fields — never trust isPremium/isSubscribed from the client
       const user = await storage.createUser({
-        ...req.body,
-        password: await hashPassword(req.body.password),
+        username: username.trim(),
+        password: await hashPassword(password),
+        travelStyle: travelStyle || undefined,
+        preferredActivities: Array.isArray(preferredActivities) ? preferredActivities : undefined,
       });
 
       req.login(user, (err) => {
@@ -135,10 +166,14 @@ export function setupAuth(app: Express) {
         recommendedActivities: req.body.recommendedActivities || []
       });
 
-      // Update user preferences based on quiz responses
+      // Update only non-privileged user preferences from quiz responses
+      const safePreferences = { ...req.body.preferences };
+      for (const field of PRIVILEGED_USER_FIELDS) {
+        delete (safePreferences as any)[field];
+      }
       const updatedUser = await storage.updateUserPreferences(req.user.id, {
         lastQuizDate: new Date(),
-        ...req.body.preferences
+        ...safePreferences,
       });
 
       // Exclude password from response

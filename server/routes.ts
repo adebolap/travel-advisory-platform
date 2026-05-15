@@ -1,21 +1,64 @@
 import express, { type Express } from "express";
 import { createServer, type Server } from "http";
 import { storage } from "./storage";
-import { searchPreferenceSchema } from "@shared/schema";
+import { searchPreferenceSchema, insertTripSchema } from "@shared/schema";
 import { addMonths, format, isWithinInterval, parseISO } from "date-fns";
 import axios from "axios";
 import { createCheckoutSession } from "./payment";
 import Stripe from 'stripe';
 import { generateChatbotResponse, chatRequestSchema } from "./chatbot";
 import { getFlightOffers, getHotelOffers, getAverageFlightPrice, getAverageHotelPrice, FlightPricing, HotelPricing } from "./amadeus";
+import rateLimit from "express-rate-limit";
 
 // Initialize Stripe with the latest API version
-const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || 'missing_stripe_key', { 
+const stripe = new Stripe(process.env.STRIPE_SECRET_KEY || 'missing_stripe_key', {
   apiVersion: '2023-10-16' as any // Type assertion needed due to API version mismatch
+});
+
+// Rate limiters
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000, // 15 minutes
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many requests, please try again later" },
+});
+
+const flightSearchLimiter = rateLimit({
+  windowMs: 60 * 1000, // 1 minute
+  max: 30,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many requests, please slow down" },
 });
 
 export async function registerRoutes(app: Express): Promise<Server> {
   const apiRouter = express.Router();
+
+  // Photo proxy: serves Google Places photos without exposing the API key to clients
+  apiRouter.get("/api/places/photo", async (req, res) => {
+    const { ref } = req.query;
+    if (!ref || typeof ref !== "string") {
+      return res.status(400).json({ error: "ref is required" });
+    }
+    if (!process.env.GOOGLE_PLACES_API_KEY) {
+      return res.status(500).json({ error: "Photo service unavailable" });
+    }
+    try {
+      const upstream = await axios.get(
+        "https://maps.googleapis.com/maps/api/place/photo",
+        {
+          params: { maxwidth: 400, photoreference: ref, key: process.env.GOOGLE_PLACES_API_KEY },
+          responseType: "stream",
+        }
+      );
+      res.set("Content-Type", upstream.headers["content-type"] || "image/jpeg");
+      res.set("Cache-Control", "public, max-age=86400");
+      upstream.data.pipe(res);
+    } catch {
+      res.status(502).json({ error: "Failed to fetch photo" });
+    }
+  });
 
   // Add city search endpoint
   apiRouter.get("/api/cities/search", async (req, res) => {
@@ -45,10 +88,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       if (response.data.status === 'REQUEST_DENIED') {
         console.error('API Key error:', response.data.error_message);
-        return res.status(500).json({ 
-          error: "Google API key error",
-          details: response.data.error_message 
-        });
+        return res.status(500).json({ error: "City search service unavailable" });
       }
 
       const cities = response.data.predictions.map((prediction: any) => ({
@@ -62,10 +102,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(cities);
     } catch (error: any) {
       console.error("City search error:", error.response?.data || error.message);
-      res.status(500).json({ 
-        error: "Failed to search cities",
-        details: error.response?.data?.message || error.message
-      });
+      res.status(500).json({ error: "Failed to search cities" });
     }
   });
 
@@ -93,10 +130,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       if (response.data.status === 'REQUEST_DENIED') {
         console.error('API Key error:', response.data.error_message);
-        return res.status(500).json({ 
-          error: "Google API key error",
-          details: response.data.error_message 
-        });
+        return res.status(500).json({ error: "City details service unavailable" });
       }
 
       const place = response.data.result;
@@ -105,9 +139,10 @@ export async function registerRoutes(app: Express): Promise<Server> {
         name: place.name,
         address: place.formatted_address,
         coordinates: place.geometry.location,
+        // Photo references are proxied through our own endpoint to avoid exposing the API key
         photos: place.photos?.map((photo: any) => ({
           reference: photo.photo_reference,
-          url: `https://maps.googleapis.com/maps/api/place/photo?maxwidth=400&photoreference=${photo.photo_reference}&key=${process.env.GOOGLE_PLACES_API_KEY}`
+          url: `/api/places/photo?ref=${encodeURIComponent(photo.photo_reference)}`
         })) || [],
         types: place.types,
         googleMapsUrl: place.url
@@ -117,10 +152,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
       res.json(cityDetails);
     } catch (error: any) {
       console.error("City details error:", error.response?.data || error.message);
-      res.status(500).json({ 
-        error: "Failed to fetch city details",
-        details: error.response?.data?.message || error.message
-      });
+      res.status(500).json({ error: "Failed to fetch city details" });
     }
   });
 
@@ -148,12 +180,17 @@ export async function registerRoutes(app: Express): Promise<Server> {
       return res.status(400).send('Missing stripe-signature header');
     }
 
+    if (!process.env.STRIPE_WEBHOOK_SECRET) {
+      console.error('STRIPE_WEBHOOK_SECRET is not configured — rejecting webhook');
+      return res.status(500).send('Webhook endpoint not configured');
+    }
+
     try {
       // We already have the raw buffer body from express.raw middleware
       const event = stripe.webhooks.constructEvent(
         req.body,
         sig,
-        process.env.STRIPE_WEBHOOK_SECRET || ''
+        process.env.STRIPE_WEBHOOK_SECRET
       );
 
       if (event.type === 'checkout.session.completed') {
@@ -209,10 +246,7 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
       if (response.data.status === 'REQUEST_DENIED') {
         console.error('API Key error:', response.data.error_message);
-        return res.status(500).json({ 
-          error: "Google API key error",
-          details: response.data.error_message 
-        });
+        return res.status(500).json({ error: "Attractions service unavailable" });
       }
 
       const attractions = response.data.results.map((place: any) => ({
@@ -221,8 +255,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
         location: place.formatted_address,
         rating: place.rating,
         types: place.types,
-        photo: place.photos ? 
-          `https://maps.googleapis.com/maps/api/place/photo?maxwidth=400&photoreference=${place.photos[0].photo_reference}&key=${process.env.GOOGLE_PLACES_API_KEY}`
+        // Proxy photo through our endpoint — API key must never appear in client responses
+        photo: place.photos
+          ? `/api/places/photo?ref=${encodeURIComponent(place.photos[0].photo_reference)}`
           : null,
         openNow: place.opening_hours?.open_now,
         geometry: place.geometry.location
@@ -239,12 +274,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       console.error("Full error details:", error);
 
       if (error.response?.status === 404) {
-        res.json([]); // Return empty array if no attractions found
+        res.json([]);
       } else {
-        res.status(500).json({
-          error: "Failed to fetch attractions",
-          details: error.response?.data?.message || error.message
-        });
+        res.status(500).json({ error: "Failed to fetch attractions" });
       }
     }
   });
@@ -437,8 +469,12 @@ export async function registerRoutes(app: Express): Promise<Server> {
 
   // Save search preferences
   apiRouter.post("/api/preferences", async (req, res) => {
+    if (!req.isAuthenticated()) {
+      return res.status(401).json({ message: "Not authenticated" });
+    }
     try {
-      const data = searchPreferenceSchema.parse(req.body);
+      // Force the userId to the authenticated user — ignore any userId in the body
+      const data = searchPreferenceSchema.parse({ ...req.body, userId: req.user.id });
       const preference = await storage.createSearchPreference(data);
       res.json(preference);
     } catch (error) {
@@ -446,10 +482,16 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
-  // Get user preferences
+  // Get user preferences — users may only access their own
   apiRouter.get("/api/preferences/:userId", async (req, res) => {
-    const userId = parseInt(req.params.userId);
-    const preferences = await storage.getSearchPreferences(userId);
+    if (!req.isAuthenticated()) {
+      return res.status(401).json({ message: "Not authenticated" });
+    }
+    const requestedId = parseInt(req.params.userId);
+    if (requestedId !== req.user.id) {
+      return res.status(403).json({ message: "Unauthorized" });
+    }
+    const preferences = await storage.getSearchPreferences(requestedId);
     res.json(preferences);
   });
   
@@ -534,10 +576,8 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
 
     try {
-      const tripData = {
-        ...req.body,
-        userId: req.user.id
-      };
+      // Validate the body against the schema and force userId to the authenticated user
+      const tripData = insertTripSchema.parse({ ...req.body, userId: req.user.id });
       const trip = await storage.createTrip(tripData);
       res.status(201).json(trip);
     } catch (error: any) {
@@ -605,7 +645,19 @@ export async function registerRoutes(app: Express): Promise<Server> {
         return res.status(403).json({ message: "Unauthorized" });
       }
 
-      const updatedTrip = await storage.updateTrip(parseInt(req.params.tripId), req.body);
+      // Only allow safe mutable fields — never allow userId or id to be changed
+      const { city, startDate, endDate, title, description, events, activities, isShared } = req.body;
+      const safeUpdates: Record<string, unknown> = {};
+      if (city !== undefined) safeUpdates.city = city;
+      if (startDate !== undefined) safeUpdates.startDate = startDate;
+      if (endDate !== undefined) safeUpdates.endDate = endDate;
+      if (title !== undefined) safeUpdates.title = title;
+      if (description !== undefined) safeUpdates.description = description;
+      if (events !== undefined) safeUpdates.events = events;
+      if (activities !== undefined) safeUpdates.activities = activities;
+      if (isShared !== undefined) safeUpdates.isShared = Boolean(isShared);
+
+      const updatedTrip = await storage.updateTrip(parseInt(req.params.tripId), safeUpdates);
       res.json(updatedTrip);
     } catch (error: any) {
       res.status(500).json({ error: error.message });
@@ -666,26 +718,40 @@ export async function registerRoutes(app: Express): Promise<Server> {
   });
   
   // Amadeus Flight Price API endpoint
-  apiRouter.get("/api/flights/price", async (req, res) => {
+  apiRouter.get("/api/flights/price", flightSearchLimiter, async (req, res) => {
     const { origin, destination, departureDate, returnDate, adults } = req.query;
-    
-    console.log("AMADEUS API: Flight price request received with params:", { 
-      origin, destination, departureDate, returnDate, adults 
+
+    console.log("AMADEUS API: Flight price request received with params:", {
+      origin, destination, departureDate, returnDate, adults
     });
-    
+
     if (!process.env.AMADEUS_API_KEY || !process.env.AMADEUS_API_SECRET) {
       console.error("AMADEUS API: Missing API credentials");
-      return res.status(500).json({ error: "Amadeus API credentials not configured" });
+      return res.status(500).json({ error: "Flight search service unavailable" });
     }
-    
+
     if (!origin || !destination || !departureDate) {
-      console.error("AMADEUS API: Missing required parameters");
-      return res.status(400).json({ 
+      return res.status(400).json({
         error: "Missing required parameters",
-        message: "origin, destination, and departureDate are required" 
+        message: "origin, destination, and departureDate are required"
       });
     }
-    
+
+    // Validate adults — must be a positive integer no greater than 9
+    const adultsNum = adults ? Number(adults) : 1;
+    if (!Number.isInteger(adultsNum) || adultsNum < 1 || adultsNum > 9) {
+      return res.status(400).json({ error: "adults must be an integer between 1 and 9" });
+    }
+
+    // Validate date format (YYYY-MM-DD) to prevent injection
+    const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+    if (!dateRegex.test(String(departureDate))) {
+      return res.status(400).json({ error: "departureDate must be in YYYY-MM-DD format" });
+    }
+    if (returnDate && !dateRegex.test(String(returnDate))) {
+      return res.status(400).json({ error: "returnDate must be in YYYY-MM-DD format" });
+    }
+
     try {
       console.log(`AMADEUS API: Fetching flight prices from ${origin} to ${destination}`);
       const flightOffers = await getFlightOffers(
@@ -693,59 +759,67 @@ export async function registerRoutes(app: Express): Promise<Server> {
         String(destination),
         String(departureDate),
         returnDate ? String(returnDate) : undefined,
-        adults ? Number(adults) : 1
+        adultsNum
       );
-      
+
       console.log(`AMADEUS API: Found ${flightOffers.length} flight offers`);
       res.json(flightOffers);
     } catch (error: any) {
       console.error("AMADEUS API: Flight pricing error:", error.message);
-      res.status(500).json({ 
-        error: "Failed to fetch flight prices",
-        message: error.message 
-      });
+      res.status(500).json({ error: "Failed to fetch flight prices" });
     }
   });
   
   // Amadeus Hotel Price API endpoint
-  apiRouter.get("/api/hotels/price", async (req, res) => {
+  apiRouter.get("/api/hotels/price", flightSearchLimiter, async (req, res) => {
     const { cityCode, checkInDate, checkOutDate, adults, radius } = req.query;
-    
-    console.log("AMADEUS API: Hotel price request received with params:", { 
-      cityCode, checkInDate, checkOutDate, adults, radius 
+
+    console.log("AMADEUS API: Hotel price request received with params:", {
+      cityCode, checkInDate, checkOutDate, adults, radius
     });
-    
+
     if (!process.env.AMADEUS_API_KEY || !process.env.AMADEUS_API_SECRET) {
       console.error("AMADEUS API: Missing API credentials");
-      return res.status(500).json({ error: "Amadeus API credentials not configured" });
+      return res.status(500).json({ error: "Hotel search service unavailable" });
     }
-    
+
     if (!cityCode || !checkInDate || !checkOutDate) {
-      console.error("AMADEUS API: Missing required parameters");
-      return res.status(400).json({ 
+      return res.status(400).json({
         error: "Missing required parameters",
-        message: "cityCode, checkInDate, and checkOutDate are required" 
+        message: "cityCode, checkInDate, and checkOutDate are required"
       });
     }
-    
+
+    const adultsNum = adults ? Number(adults) : 1;
+    if (!Number.isInteger(adultsNum) || adultsNum < 1 || adultsNum > 9) {
+      return res.status(400).json({ error: "adults must be an integer between 1 and 9" });
+    }
+
+    const radiusNum = radius ? Number(radius) : 5;
+    if (!Number.isInteger(radiusNum) || radiusNum < 1 || radiusNum > 100) {
+      return res.status(400).json({ error: "radius must be an integer between 1 and 100" });
+    }
+
+    const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+    if (!dateRegex.test(String(checkInDate)) || !dateRegex.test(String(checkOutDate))) {
+      return res.status(400).json({ error: "Dates must be in YYYY-MM-DD format" });
+    }
+
     try {
       console.log(`AMADEUS API: Fetching hotel prices in ${cityCode}`);
       const hotelOffers = await getHotelOffers(
         String(cityCode),
         String(checkInDate),
         String(checkOutDate),
-        adults ? Number(adults) : 1,
-        radius ? Number(radius) : 5
+        adultsNum,
+        radiusNum
       );
-      
+
       console.log(`AMADEUS API: Found ${hotelOffers.length} hotel offers`);
       res.json(hotelOffers);
     } catch (error: any) {
       console.error("AMADEUS API: Hotel pricing error:", error.message);
-      res.status(500).json({ 
-        error: "Failed to fetch hotel prices",
-        message: error.message 
-      });
+      res.status(500).json({ error: "Failed to fetch hotel prices" });
     }
   });
   

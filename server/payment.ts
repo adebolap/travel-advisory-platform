@@ -8,21 +8,28 @@ const stripe = new Stripe(process.env.STRIPE_SECRET_KEY, {
   apiVersion: "2023-10-16",
 });
 
+const ALLOWED_CURRENCIES: Record<string, number> = {
+  USD: 1200,   // $12.00
+  EUR: 1104,   // €11.04
+  GBP: 948,    // £9.48
+  JPY: 179400, // ¥1,794
+  AUD: 1836,   // A$18.36
+};
+
 export async function createCheckoutSession(currency: string, userId: number) {
-  const yearlyPrice = Math.round(
-    currency === "USD" ? 1200 : // $12.00
-    currency === "EUR" ? 1104 : // €11.04
-    currency === "GBP" ? 948 :  // £9.48
-    currency === "JPY" ? 179400 : // ¥1,794
-    currency === "AUD" ? 1836 : 1200 // A$18.36
-  );
+  const normalizedCurrency = currency.toUpperCase();
+  if (!ALLOWED_CURRENCIES[normalizedCurrency]) {
+    throw new Error(`Unsupported currency: ${currency}`);
+  }
+
+  const yearlyPrice = ALLOWED_CURRENCIES[normalizedCurrency];
 
   const session = await stripe.checkout.sessions.create({
     payment_method_types: ["card"],
     line_items: [
       {
         price_data: {
-          currency: currency.toLowerCase(),
+          currency: normalizedCurrency.toLowerCase(),
           product_data: {
             name: "Travel Companion Premium Subscription",
             description: "1 Year Premium Access to Travel Companion",

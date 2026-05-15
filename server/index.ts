@@ -2,11 +2,33 @@ import express, { type Request, Response, NextFunction } from "express";
 import { registerRoutes } from "./routes";
 import { setupVite, serveStatic, log } from "./vite";
 import { setupAuth } from "./auth";
+import rateLimit from "express-rate-limit";
 
 const app = express();
 app.use(express.json());
 // Configure urlencoded properly for form submissions
 app.use(express.urlencoded({ extended: true }));
+
+// Security headers
+app.use((_req, res, next) => {
+  res.set("X-Content-Type-Options", "nosniff");
+  res.set("X-Frame-Options", "DENY");
+  res.set("X-XSS-Protection", "1; mode=block");
+  res.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  res.set("Permissions-Policy", "geolocation=(), camera=(), microphone=()");
+  next();
+});
+
+// Auth endpoint rate limiter — applied before routes so it covers /api/login and /api/register
+const authLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: "Too many login attempts, please try again later" },
+});
+app.use("/api/login", authLimiter);
+app.use("/api/register", authLimiter);
 
 app.use((req, res, next) => {
   const start = Date.now();
